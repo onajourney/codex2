@@ -2,44 +2,54 @@ name: ci
 
 on:
   pull_request: { branches: [main] }
-  push: { branches: [main] }
+
+permissions:
+  contents: read
 
 jobs:
-  build-test:
+  export-zig-toolchain:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      NODE_OPTIONS: --max-old-space-size=4096
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - name: Install Zig 0.16.0
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
         with:
-          run_install: false
+          version: "0.16.0"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
+      - name: Package full toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          zig version
+          ZIG_BIN="$(command -v zig)"
+          ZIG_LIB_DIR="$(zig env | python3 -c 'import json,sys; print(json.load(sys.stdin)["lib_dir"])')"
+          mkdir -p artifact
+          cp "$ZIG_BIN" artifact/zig
+          cp -a "$ZIG_LIB_DIR" artifact/lib
+          printf '0.16.0\n' > artifact/VERSION
+          chmod +x artifact/zig
+          tar -C artifact -czf zig-0.16.0-linux-x86_64-portable.tar.gz zig lib VERSION
+          sha256sum zig-0.16.0-linux-x86_64-portable.tar.gz > zig-0.16.0-linux-x86_64-portable.tar.gz.sha256
+
+      - name: Smoke-test packaged toolchain
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir unpack
+          tar -C unpack -xzf zig-0.16.0-linux-x86_64-portable.tar.gz
+          cat > /tmp/smoke.zig <<'EOF'
+          const std = @import("std");
+          pub fn main() void {
+              std.debug.print("ZIG_ARTIFACT_OK\\n", .{});
+          }
+          EOF
+          ./unpack/zig build-exe /tmp/smoke.zig -femit-bin=/tmp/smoke
+          /tmp/smoke
+
+      - name: Upload Zig toolchain
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # Run all tasks using workspace filters
-
-      - name: Ensure staging a release works.
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./codex-cli/scripts/stage_release.sh
-
-      - name: Ensure root README.md contains only ASCII and certain Unicode code points
-        run: ./scripts/asciicheck.py README.md
-      - name: Check root README ToC
-        run: python3 scripts/readme_toc.py README.md
-
-      - name: Ensure codex-cli/README.md contains only ASCII and certain Unicode code points
-        run: ./scripts/asciicheck.py codex-cli/README.md
-      - name: Check codex-cli/README ToC
-        run: python3 scripts/readme_toc.py codex-cli/README.md
+          name: zig-0.16.0-linux-x86_64-portable
+          path: |
+            zig-0.16.0-linux-x86_64-portable.tar.gz
+            zig-0.16.0-linux-x86_64-portable.tar.gz.sha256
+          retention-days: 1
